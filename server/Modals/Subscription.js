@@ -1,0 +1,5 @@
+import mongoose from 'mongoose';
+const schema = new mongoose.Schema({ userId:{type:mongoose.Schema.Types.ObjectId,ref:'user',required:true,index:true}, plan:{type:String,enum:['Free','Bronze','Silver','Gold'],default:'Free'}, billingCycle:{type:String,enum:['monthly','quarterly','yearly'],default:'monthly'}, status:{type:String,enum:['active','pending','cancelled','expired','failed'],default:'active'}, amount:{type:Number,default:0}, currency:{type:String,default:'INR'}, orderId:{type:String,index:true,sparse:true}, paymentId:{type:String,index:true,sparse:true}, invoiceNumber:String, startedAt:{type:Date,default:Date.now}, expiresAt:Date, autoRenew:{type:Boolean,default:false}, cancelAtPeriodEnd:{type:Boolean,default:false}, cancelledAt:Date, providerSubscriptionId:String, renewalStatus:{type:String,enum:['not_configured','pending','active','failed'],default:'not_configured'}, idempotencyKey:String, invoiceIssuedAt:Date },{timestamps:true});
+schema.index({userId:1,status:1});
+schema.index({userId:1,idempotencyKey:1},{unique:true,partialFilterExpression:{idempotencyKey:{$type:'string'}}});
+export default mongoose.model('subscription',schema);

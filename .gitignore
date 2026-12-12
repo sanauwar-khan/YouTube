@@ -1,0 +1,27 @@
+# Environment files (keep checked-in examples available)
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.*.example
+
+# Local credentials and private key material
+**/.npmrc
+**/.pypirc
+**/.aws/credentials
+**/credentials
+**/credentials.*
+**/*credentials*.json
+**/*service-account*.json
+**/firebase-adminsdk*.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+*.jks
+*.keystore
+*.secret
+
+# Uploaded/runtime media
+/server/uploads/
