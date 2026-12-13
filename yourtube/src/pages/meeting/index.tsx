@@ -20,6 +20,12 @@ const meetingErrorMessage = (error: any) => {
     return /full/i.test(message) ? "This meeting is full." : message || "Unable to join this meeting.";
   }
   if (status === 423) return "This meeting is locked by its host.";
+  if (status === 429) {
+    const retryAfter = Number(error?.response?.data?.retryAfter || error?.response?.headers?.["retry-after"]);
+    return Number.isFinite(retryAfter) && retryAfter > 0
+      ? `Meeting request limit reached. Please try again in ${retryAfter} seconds.`
+      : "Meeting request limit reached. Please wait a few minutes and try again.";
+  }
   if (error?.name === "NotAllowedError" || error?.name === "PermissionDeniedError") {
     return "Allow camera and microphone access to join the meeting.";
   }
@@ -155,7 +161,7 @@ export default function Meeting() {
         if (participant.peerId !== peer.current?.id) connectPeer(participant.peerId, stream.current!);
       }
     } catch (requestError: any) {
-      setError(requestError?.response?.data?.message || "Meeting connection was lost.");
+      setError(requestError?.response?.status === 429 ? meetingErrorMessage(requestError) : requestError?.response?.data?.message || "Meeting connection was lost.");
       if([403,404].includes(requestError?.response?.status))void leaveRoom(false);
     }
   }, [connectPeer]);
@@ -184,7 +190,11 @@ export default function Meeting() {
     instance.on("open", () => setCallState("Connected"));
     instance.on("call", async (call: PeerCall) => {
       try { await authorizePeer(call.peer, call.metadata?.grant); }
-      catch { call.close(); return; }
+      catch (authorizationError: any) {
+        if (authorizationError?.response?.status === 429) setError(meetingErrorMessage(authorizationError));
+        call.close();
+        return;
+      }
       calls.current.set(call.peer, call);
       call.answer(stream.current);
       call.on("stream", (remoteStream) => renderRemote(call.peer, remoteStream));
@@ -195,7 +205,11 @@ export default function Meeting() {
     });
     instance.on("connection", async (connection: DataConnection) => {
       try { await authorizePeer(connection.peer, connection.metadata?.grant); }
-      catch { connection.close(); return; }
+      catch (authorizationError: any) {
+        if (authorizationError?.response?.status === 429) setError(meetingErrorMessage(authorizationError));
+        connection.close();
+        return;
+      }
       connections.current.set(connection.peer, connection);
       connection.on("data", (data: any) => handleData(data, connection.peer));
       connection.on("close", () => connections.current.delete(connection.peer));
@@ -239,7 +253,7 @@ export default function Meeting() {
       setError("Sign in before creating or joining a meeting.");
       return;
     }
-    if (busyActionRef.current) return;
+    if (busyActionRef.current || joined) return;
 
     busyActionRef.current = true;
     setBusyAction(create ? "create" : "join");
@@ -377,7 +391,7 @@ export default function Meeting() {
     try {
       const response = await axiosInstance.patch(`/api/meetings/${room}/lock`, { locked: !locked });
       setLocked(response.data.locked);
-    } catch (requestError: any) { setError(requestError?.response?.data?.message || "Unable to update meeting lock."); }
+    } catch (requestError: any) { setError(requestError?.response?.status === 429 ? meetingErrorMessage(requestError) : requestError?.response?.data?.message || "Unable to update meeting lock."); }
   };
 
   const removeParticipant = async (participant: Participant) => {
@@ -387,7 +401,7 @@ export default function Meeting() {
       connections.current.get(participant.peerId)?.close();
       calls.current.get(participant.peerId)?.close();
       await loadRoomState();
-    } catch (requestError: any) { setError(requestError?.response?.data?.message || "Unable to remove participant."); }
+    } catch (requestError: any) { setError(requestError?.response?.status === 429 ? meetingErrorMessage(requestError) : requestError?.response?.data?.message || "Unable to remove participant."); }
   };
 
   const muteParticipant = (participant: Participant) => {

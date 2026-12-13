@@ -5,6 +5,7 @@ export const createRateLimiter = ({
   windowMs,
   keyGenerator = (req) => String(req.ip || req.socket?.remoteAddress || "unknown").slice(0, 128),
   skip = () => false,
+  message = "Too many requests. Please try again later.",
   now = Date.now,
 } = {}) => {
   if (!Number.isInteger(limit) || limit < 1 || !Number.isFinite(windowMs) || windowMs < 1) {
@@ -24,8 +25,9 @@ export const createRateLimiter = ({
     let bucket = buckets.get(key);
     if (!bucket || bucket.resetAt <= currentTime) {
       if (buckets.size >= MAX_TRACKED_KEYS) {
-        res.setHeader("Retry-After", String(Math.ceil(windowMs / 1000)));
-        return res.status(429).json({ message: "Too many requests. Please try again later." });
+        const retryAfter = Math.ceil(windowMs / 1000);
+        res.setHeader("Retry-After", String(retryAfter));
+        return res.status(429).json({ message, retryAfter });
       }
       bucket = { count: 0, resetAt: currentTime + windowMs };
       buckets.set(key, bucket);
@@ -39,7 +41,7 @@ export const createRateLimiter = ({
     res.setHeader("RateLimit-Reset", String(resetSeconds));
     if (bucket.count > limit) {
       res.setHeader("Retry-After", String(resetSeconds));
-      return res.status(429).json({ message: "Too many requests. Please try again later." });
+      return res.status(429).json({ message, retryAfter: resetSeconds });
     }
     return next();
   };
@@ -52,7 +54,7 @@ const ipRateLimit = (limit, windowMs) => createRateLimiter({ limit, windowMs });
 export const generalApiRateLimit = createRateLimiter({
   limit: 300,
   windowMs: WINDOW_15_MINUTES,
-  skip: (req) => req.method === "OPTIONS" || req.path?.startsWith("/video/media/"),
+  skip: (req) => req.method === "OPTIONS" || req.path?.startsWith("/video/media/") || req.path === "/api/meetings" || req.path?.startsWith("/api/meetings/"),
 });
 export const loginRateLimit = ipRateLimit(10, WINDOW_15_MINUTES);
 export const otpRateLimit = ipRateLimit(5, WINDOW_15_MINUTES);
@@ -62,4 +64,16 @@ export const captionUploadRateLimit = ipRateLimit(20, WINDOW_1_HOUR);
 export const viewRateLimit = ipRateLimit(60, WINDOW_15_MINUTES);
 export const paymentRateLimit = ipRateLimit(20, WINDOW_15_MINUTES);
 export const downloadRateLimit = ipRateLimit(30, WINDOW_15_MINUTES);
-export const meetingRateLimit = ipRateLimit(60, WINDOW_15_MINUTES);
+const meetingKey = (req) => req.auth?.sub ? `user:${String(req.auth.sub)}` : String(req.ip || req.socket?.remoteAddress || "unknown");
+export const meetingRateLimit = createRateLimiter({
+  limit: 60,
+  windowMs: WINDOW_15_MINUTES,
+  keyGenerator: meetingKey,
+  message: "Meeting request limit reached.",
+});
+export const meetingReadRateLimit = createRateLimiter({
+  limit: 360,
+  windowMs: WINDOW_15_MINUTES,
+  keyGenerator: meetingKey,
+  message: "Meeting status request limit reached.",
+});
