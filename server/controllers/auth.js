@@ -38,17 +38,23 @@ export const classifyFirebaseLoginError = (error) => {
  return {status:503,message:"Firebase token verification is temporarily unavailable."};
 };
 
+export const verifyFirebaseLoginIdentity = async (req,res,next) => {
+ const firebaseToken=extractBearerToken(req.get("authorization"));
+ if(!firebaseToken)return res.status(401).json({message:"Firebase ID token required"});
+ try{
+  req.firebaseUser=await verifyFirebaseIdToken(firebaseToken);
+  return next();
+ }catch(error){
+  console.error("Firebase token verification failed:",error.code||"unknown",error.message);
+  const failure=classifyFirebaseLoginError(error);
+  return res.status(failure.status).json({message:failure.message});
+ }
+};
+
 export const login = async (req,res) => {
  try {
-  const firebaseToken=extractBearerToken(req.get("authorization"));
-  if(!firebaseToken)return res.status(401).json({message:"Firebase ID token required"});
-  let firebaseUser;
-  try{firebaseUser=await verifyFirebaseIdToken(firebaseToken);}
-  catch(error){
-   console.error("Firebase token verification failed:",error.code||"unknown",error.message);
-   const failure=classifyFirebaseLoginError(error);
-   return res.status(failure.status).json({message:failure.message});
-  }
+  const firebaseUser=req.firebaseUser;
+  if(!firebaseUser)return res.status(401).json({message:"Firebase identity was not verified"});
   if(!firebaseUser.uid||!firebaseUser.email||firebaseUser.email_verified!==true)
    return res.status(403).json({message:"A verified Firebase email account is required"});
   const email=firebaseUser.email.toLowerCase();

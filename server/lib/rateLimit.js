@@ -54,10 +54,29 @@ const ipRateLimit = (limit, windowMs) => createRateLimiter({ limit, windowMs });
 export const generalApiRateLimit = createRateLimiter({
   limit: 300,
   windowMs: WINDOW_15_MINUTES,
-  skip: (req) => req.method === "OPTIONS" || req.path?.startsWith("/video/media/") || req.path === "/api/meetings" || req.path?.startsWith("/api/meetings/"),
+  skip: (req) => req.method === "OPTIONS" || req.path?.startsWith("/video/media/") || req.path === "/api/meetings" || req.path?.startsWith("/api/meetings/") || req.path === "/user/login" || req.path === "/user/verify-otp",
 });
-export const loginRateLimit = ipRateLimit(10, WINDOW_15_MINUTES);
-export const otpRateLimit = ipRateLimit(5, WINDOW_15_MINUTES);
+const authIpLimit = (message) => createRateLimiter({
+  limit: 300,
+  windowMs: WINDOW_15_MINUTES,
+  message,
+});
+export const loginIpRateLimit = authIpLimit("Too many sign-in requests from this network. Please retry after the indicated wait.");
+export const loginRateLimit = createRateLimiter({
+  limit: 10,
+  windowMs: WINDOW_15_MINUTES,
+  keyGenerator: (req) => `firebase-user:${String(req.firebaseUser?.uid || "unverified")}`,
+  message: "Too many sign-in attempts for this account. Please retry after the indicated wait.",
+});
+export const otpIpRateLimit = authIpLimit("Too many verification requests from this network. Please retry after the indicated wait.");
+export const otpRateLimit = createRateLimiter({
+  limit: 5,
+  windowMs: WINDOW_15_MINUTES,
+  keyGenerator: (req) => /^[a-f\d]{24}$/i.test(String(req.body?.auditId || ""))
+    ? `otp-challenge:${String(req.body.auditId).toLowerCase()}`
+    : `otp-invalid:${String(req.ip || req.socket?.remoteAddress || "unknown")}`,
+  message: "Too many verification attempts for this code. Please sign in again for a new code.",
+});
 export const commentRateLimit = ipRateLimit(30, WINDOW_15_MINUTES);
 export const uploadRateLimit = ipRateLimit(5, WINDOW_1_HOUR);
 export const captionUploadRateLimit = ipRateLimit(20, WINDOW_1_HOUR);
