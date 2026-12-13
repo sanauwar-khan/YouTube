@@ -3,6 +3,7 @@ import { useRouter } from "next/router";
 import { Video, VideoOff, Mic, MicOff, PhoneOff, MonitorUp, MessageSquare, Users, Copy, Lock, Unlock, UserMinus, VolumeX, Hand, Repeat2 } from "lucide-react";
 import { useUser } from "@/lib/AuthContext";
 import axiosInstance from "@/lib/axiosinstance";
+import { parseMeetingRoomInput } from "@/lib/meetingRoomInput.mjs";
 
 declare global { interface Window { Peer: any } }
 type Participant = { userId: string; peerId: string };
@@ -17,7 +18,9 @@ const meetingErrorMessage = (error: any) => {
   if (status === 404) return "This room or invitation is invalid or has expired.";
   if (status === 409) {
     const message = error?.response?.data?.message || "";
-    return /full/i.test(message) ? "This meeting is full." : message || "Unable to join this meeting.";
+    if (/full/i.test(message)) return "This meeting is full.";
+    if (/already in use|identifier.*use|unavailable-id/i.test(message)) return "This room ID is already in use. Rejoin the existing room or use its invitation link.";
+    return message || "Unable to join this meeting.";
   }
   if (status === 423) return "This meeting is locked by its host.";
   if (status === 429) {
@@ -37,6 +40,9 @@ const meetingErrorMessage = (error: any) => {
   }
   if (error?.type === "network" || error?.type === "server-error") {
     return "Could not connect to WebRTC signaling. Check your connection and try again.";
+  }
+  if (error?.type === "unavailable-id") {
+    return "This room ID is already in use by an active connection. Leave that connection or join as another participant.";
   }
   return error?.response?.data?.message || error?.message || "Unable to join this meeting.";
 };
@@ -104,6 +110,8 @@ export default function Meeting() {
   const inviteRef = useRef("");
   const peerGrant = useRef("");
   const refreshing = useRef(false);
+  const reconnecting = useRef(false);
+  const reconnectFailureTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const busyActionRef = useRef(false);
 
   useEffect(() => {
@@ -175,19 +183,52 @@ export default function Meeting() {
     await loadPeer();
     const instance = new window.Peer(peerId, { config: { iceServers } });
     peer.current = instance;
-    instance.on("error", (peerError: any) => setError(peerError?.message || "WebRTC connection error"));
+    instance.on("error", (peerError: any) => {
+      if (reconnecting.current) {
+        reconnecting.current = false;
+        if (reconnectFailureTimer.current) clearTimeout(reconnectFailureTimer.current);
+        reconnectFailureTimer.current = null;
+        setCallState("Connection lost");
+        setError("Reconnection failed. Leave and rejoin the meeting.");
+        return;
+      }
+      setError(meetingErrorMessage(peerError));
+    });
     instance.on("disconnected", () => {
       setCallState("Reconnecting...");
+      reconnecting.current = true;
       if (!refreshing.current) {
         refreshing.current = true;
         const timer = setTimeout(() => {
-          try { instance.reconnect(); } catch { setError("Reconnect failed. Leave and rejoin the meeting."); }
+          try {
+            instance.reconnect();
+            reconnectFailureTimer.current = setTimeout(() => {
+              if (!reconnecting.current) return;
+              reconnecting.current = false;
+              reconnectFailureTimer.current = null;
+              setCallState("Connection lost");
+              setError("Reconnection failed. Leave and rejoin the meeting.");
+            }, 15_000);
+          } catch {
+            reconnecting.current = false;
+            setCallState("Connection lost");
+            setError("Reconnection failed. Leave and rejoin the meeting.");
+          }
           refreshing.current = false;
         }, 1500);
-        window.addEventListener("beforeunload", () => clearTimeout(timer), { once: true });
+        window.addEventListener("beforeunload", () => {
+          clearTimeout(timer);
+          if (reconnectFailureTimer.current) clearTimeout(reconnectFailureTimer.current);
+        }, { once: true });
       }
     });
-    instance.on("open", () => setCallState("Connected"));
+    instance.on("open", () => {
+      reconnecting.current = false;
+      if (reconnectFailureTimer.current) clearTimeout(reconnectFailureTimer.current);
+      reconnectFailureTimer.current = null;
+      setCallState("Connected");
+      setError((current) => current === "Reconnection failed. Leave and rejoin the meeting." ? "" : current);
+    });
     instance.on("call", async (call: PeerCall) => {
       try { await authorizePeer(call.peer, call.metadata?.grant); }
       catch (authorizationError: any) {
@@ -262,14 +303,17 @@ export default function Meeting() {
     try {
       const roomId = room.trim().toLowerCase();
       const token = inviteToken.trim();
-      if (!create && !/^[a-f0-9]{32}$/.test(roomId)) {
-        throw new Error("Enter a valid 32-character Room ID.");
+      const parsedInput = create ? null : parseMeetingRoomInput(room);
+      if (!create && !parsedInput) {
+        throw new Error("Enter a valid 32-character Room ID or complete meeting invitation URL.");
       }
+      const requestedRoomId = parsedInput?.roomId || roomId;
+      const requestedInviteToken = parsedInput?.inviteToken || token;
 
       let isReturningHost = false;
       if (!create) {
         try {
-          const state = await axiosInstance.get(`/api/meetings/${roomId}`);
+          const state = await axiosInstance.get(`/api/meetings/${requestedRoomId}`);
           isReturningHost = state.data.host === true;
         } catch (stateError: any) {
           if (stateError?.response?.status !== 403) throw stateError;
@@ -301,19 +345,19 @@ export default function Meeting() {
           query: { room: createdRoomId, invite: createdInviteToken },
         }, undefined, { shallow: true });
       } else {
-        const instance = await setupPeer(isReturningHost ? roomId : undefined, iceResponse.data.iceServers || []);
+        const instance = await setupPeer(isReturningHost ? requestedRoomId : undefined, iceResponse.data.iceServers || []);
         const peerId = await waitForPeerOpen(instance);
-        const admission = await axiosInstance.post(`/api/meetings/${roomId}/join`, {
-          inviteToken: token || undefined,
+        const admission = await axiosInstance.post(`/api/meetings/${requestedRoomId}/join`, {
+          inviteToken: requestedInviteToken || undefined,
           peerId,
         });
-        cleanupRoomId = roomId;
-        joinedRoom.current = roomId;
+        cleanupRoomId = requestedRoomId;
+        joinedRoom.current = requestedRoomId;
         peerGrant.current = admission.data.peerGrant;
         const isHost = admission.data.host === true;
-        setRoom(roomId);
-        setInviteToken(token);
-        inviteRef.current = token;
+        setRoom(requestedRoomId);
+        setInviteToken(requestedInviteToken);
+        inviteRef.current = requestedInviteToken;
         setHost(isHost);
         setJoined(true);
         setCapacity(admission.data.capacity || 8);
@@ -327,11 +371,15 @@ export default function Meeting() {
         }
         await router.replace({
           pathname: "/meeting",
-          query: { room: roomId, ...(token ? { invite: token } : {}) },
+          query: { room: requestedRoomId, ...(requestedInviteToken ? { invite: requestedInviteToken } : {}) },
         }, undefined, { shallow: true });
       }
       setSeconds(0);
     } catch (joinError: any) {
+      reconnecting.current = false;
+      refreshing.current = false;
+      if (reconnectFailureTimer.current) clearTimeout(reconnectFailureTimer.current);
+      reconnectFailureTimer.current = null;
       if (cleanupRoomId) {
         try {
           await axiosInstance.post(`/api/meetings/${cleanupRoomId}/leave`);
@@ -361,6 +409,10 @@ export default function Meeting() {
 
   const leaveRoom = async (notifyServer = true) => {
     const roomId = joinedRoom.current;
+    reconnecting.current = false;
+    refreshing.current = false;
+    if (reconnectFailureTimer.current) clearTimeout(reconnectFailureTimer.current);
+    reconnectFailureTimer.current = null;
     if (notifyServer && roomId) {
       try { await axiosInstance.post(`/api/meetings/${roomId}/leave`); } catch { /* local cleanup remains authoritative */ }
     }
@@ -492,8 +544,13 @@ export default function Meeting() {
         <div className="border rounded-xl p-6 mt-6 max-w-lg">
           <label className="text-sm font-medium" htmlFor="room-id">Room ID</label>
           <input id="room-id" value={room} onChange={(event) => {
-            setRoom(event.target.value);
-            if (event.target.value.trim().toLowerCase() !== String(router.query.room || "").toLowerCase()) {
+            const value = event.target.value;
+            const parsedInput = parseMeetingRoomInput(value);
+            setRoom(parsedInput?.roomId || value);
+            if (parsedInput?.inviteToken) {
+              setInviteToken(parsedInput.inviteToken);
+              inviteRef.current = parsedInput.inviteToken;
+            } else if ((parsedInput?.roomId || value.trim().toLowerCase()) !== String(router.query.room || "").trim().toLowerCase()) {
               setInviteToken("");
               inviteRef.current = "";
             }
