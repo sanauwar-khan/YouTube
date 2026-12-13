@@ -298,7 +298,7 @@ test("meeting peer grants bind signaling identities to an admitted room particip
 
   const participants = [{ userId: "user-2", peerId: "peer-2" }];
   assert.equal(canUseMeetingPeerId({ roomId: "room-1", hostUserId: "host", userId: "user-3", peerId: "peer-2", participants }), false);
-  assert.equal(canUseMeetingPeerId({ roomId: "room-1", hostUserId: "host", userId: "user-2", peerId: "peer-2", participants }), true);
+  assert.equal(canUseMeetingPeerId({ roomId: "room-1", hostUserId: "host", userId: "user-2", peerId: "peer-2", participants }), false);
   assert.equal(canUseMeetingPeerId({ roomId: "room-1", hostUserId: "host", userId: "user-3", peerId: "room-1", participants }), false);
 });
 
@@ -371,12 +371,14 @@ test("Room ID admission reconnects an existing user without adding a duplicate p
   });
   t.mock.method(MeetingRoom, "findOneAndUpdate", async (_query, update) => {
     admissionWrites += 1;
-    room.participants.push({
-      userId: "joining-user",
-      peerId: update.$push.participants.peerId,
-      joinedAt: new Date(),
-      lastSeenAt: new Date(),
-    });
+    if (update.$push) {
+      room.participants.push({ ...update.$push.participants });
+    } else {
+      const participant = room.participants.find((entry) => entry.userId === "joining-user");
+      participant.peerId = update.$set["participants.$.peerId"];
+      participant.joinedAt = update.$set["participants.$.joinedAt"];
+      participant.lastSeenAt = update.$set["participants.$.lastSeenAt"];
+    }
     return room;
   });
 
@@ -410,7 +412,7 @@ test("Room ID admission reconnects an existing user without adding a duplicate p
   assert.equal(reconnect.statusCode, 200);
   assert.equal(reconnect.responseBody.participants.length, 2);
   assert.equal(reconnect.responseBody.participants.find((entry) => entry.userId === "joining-user").peerId, "peer-user-5678");
-  assert.equal(admissionWrites, 1);
+  assert.equal(admissionWrites, 2);
 });
 
 test("meeting admission rejects malformed room IDs and full rooms", async (t) => {

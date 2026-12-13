@@ -22,20 +22,22 @@ export const createMeeting = async (req, res) => {
   try {
     const userId = req.auth.sub;
     const roomId = crypto.randomBytes(16).toString("hex");
+    const peerId = crypto.randomBytes(16).toString("hex");
     const inviteToken = crypto.randomBytes(32).toString("base64url");
     await MeetingRoom.create({
       roomId,
       hostUserId: userId,
       inviteHash: tokenHash(inviteToken),
-      participants: [{ userId, peerId: roomId, lastSeenAt: new Date() }],
+      participants: [{ userId, peerId, lastSeenAt: new Date() }],
       capacity: getMeetingCapacity(),
       expiresAt: new Date(Date.now() + 12 * 60 * 60 * 1000),
     });
     res.status(201).json({
       roomId,
       inviteToken,
+      peerId,
       capacity: getMeetingCapacity(),
-      peerGrant: createMeetingPeerGrant({ roomId, userId, peerId: roomId }),
+      peerGrant: createMeetingPeerGrant({ roomId, userId, peerId }),
     });
   } catch (error) {
     console.error("Meeting creation failed:", error);
@@ -69,9 +71,6 @@ export const joinMeeting = async (req, res) => {
       }
       return res.status(404).json({ message: "Meeting invitation is invalid or expired" });
     }
-    if (!canUseMeetingPeerId({ roomId, hostUserId: room.hostUserId, userId, peerId, participants: room.participants })) {
-      return res.status(409).json({ message: "Peer identifier is already in use or reserved for the host" });
-    }
     if (room.kickedUsers.some((id) => String(id) === String(userId))) {
       return res.status(403).json({ message: "You were removed from this meeting" });
     }
@@ -87,12 +86,25 @@ export const joinMeeting = async (req, res) => {
         await room.save();
       }
     }
+    if (!canUseMeetingPeerId({ roomId, hostUserId: room.hostUserId, userId, peerId, participants: room.participants })) {
+      return res.status(409).json({ message: "This participant connection ID is already in use. Reconnect with a new connection." });
+    }
     if (existing) {
-      existing.peerId = peerId;
-      existing.joinedAt = new Date();
-      existing.lastSeenAt = new Date();
-      await room.save();
-      return res.json({ roomId, hostPeerId: room.roomId, participants: room.participants, capacity: room.capacity, host: String(room.hostUserId) === String(userId), peerGrant: createMeetingPeerGrant({ roomId, userId, peerId }) });
+      const updated = await MeetingRoom.findOneAndUpdate({
+        _id: room._id,
+        status: "active",
+        expiresAt: { $gt: new Date() },
+        participants: { $elemMatch: { userId, peerId: existing.peerId } },
+        "participants.peerId": { $ne: peerId },
+        kickedUsers: { $ne: userId },
+      }, { $set: {
+        "participants.$.peerId": peerId,
+        "participants.$.joinedAt": new Date(),
+        "participants.$.lastSeenAt": new Date(),
+      } }, { new: true });
+      if (!updated) return res.status(409).json({ message: "This participant is already connected or the room changed. Reconnect and try again." });
+      const hostParticipant = updated.participants.find((participant) => String(participant.userId) === String(updated.hostUserId));
+      return res.json({ roomId, hostPeerId: hostParticipant?.peerId, participants: updated.participants, capacity: updated.capacity, host: String(updated.hostUserId) === String(userId), peerGrant: createMeetingPeerGrant({ roomId, userId, peerId }) });
     }
     if (room.locked && !isHost) {
       return res.status(423).json({ message: "Meeting is locked" });
@@ -107,7 +119,8 @@ export const joinMeeting = async (req, res) => {
       $expr: { $lt: [{ $size: "$participants" }, "$capacity"] },
     }, { $push: { participants: { userId, peerId, joinedAt: new Date(), lastSeenAt: new Date() } } }, { new: true });
     if (!updated) return res.status(409).json({ message: "Meeting is full or no longer accepting participants" });
-    res.json({ roomId, hostPeerId: updated.roomId, participants: updated.participants, capacity: updated.capacity, host: false, peerGrant: createMeetingPeerGrant({ roomId, userId, peerId }) });
+    const hostParticipant = updated.participants.find((participant) => String(participant.userId) === String(updated.hostUserId));
+    res.json({ roomId, hostPeerId: hostParticipant?.peerId, participants: updated.participants, capacity: updated.capacity, host: false, peerGrant: createMeetingPeerGrant({ roomId, userId, peerId }) });
   } catch (error) {
     console.error("Meeting admission failed:", error);
     res.status(500).json({ message: "Unable to join meeting" });

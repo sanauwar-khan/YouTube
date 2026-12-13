@@ -19,7 +19,7 @@ const meetingErrorMessage = (error: any) => {
   if (status === 409) {
     const message = error?.response?.data?.message || "";
     if (/full/i.test(message)) return "This meeting is full.";
-    if (/already in use|identifier.*use|unavailable-id/i.test(message)) return "This room ID is already in use. Rejoin the existing room or use its invitation link.";
+    if (/already in use|identifier.*use|unavailable-id/i.test(message)) return "This participant connection ID is already in use. Please retry joining the room.";
     return message || "Unable to join this meeting.";
   }
   if (status === 423) return "This meeting is locked by its host.";
@@ -42,7 +42,7 @@ const meetingErrorMessage = (error: any) => {
     return "Could not connect to WebRTC signaling. Check your connection and try again.";
   }
   if (error?.type === "unavailable-id") {
-    return "This room ID is already in use by an active connection. Leave that connection or join as another participant.";
+    return "This participant connection ID is already in use. Please retry joining the room.";
   }
   return error?.response?.data?.message || error?.message || "Unable to join this meeting.";
 };
@@ -310,16 +310,6 @@ export default function Meeting() {
       const requestedRoomId = parsedInput?.roomId || roomId;
       const requestedInviteToken = parsedInput?.inviteToken || token;
 
-      let isReturningHost = false;
-      if (!create) {
-        try {
-          const state = await axiosInstance.get(`/api/meetings/${requestedRoomId}`);
-          isReturningHost = state.data.host === true;
-        } catch (stateError: any) {
-          if (stateError?.response?.status !== 403) throw stateError;
-        }
-      }
-
       const iceResponse = await axiosInstance.get("/api/meetings/ice");
       const media = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
       stream.current = media;
@@ -327,10 +317,11 @@ export default function Meeting() {
       if (create) {
         const created = await axiosInstance.post("/api/meetings", {});
         const createdRoomId = created.data.roomId as string;
+        const createdPeerId = created.data.peerId as string;
         const createdInviteToken = created.data.inviteToken as string;
         cleanupRoomId = createdRoomId;
         peerGrant.current = created.data.peerGrant;
-        const instance = await setupPeer(createdRoomId, iceResponse.data.iceServers || []);
+        const instance = await setupPeer(createdPeerId, iceResponse.data.iceServers || []);
         await waitForPeerOpen(instance);
         joinedRoom.current = createdRoomId;
         inviteRef.current = createdInviteToken;
@@ -345,7 +336,7 @@ export default function Meeting() {
           query: { room: createdRoomId, invite: createdInviteToken },
         }, undefined, { shallow: true });
       } else {
-        const instance = await setupPeer(isReturningHost ? requestedRoomId : undefined, iceResponse.data.iceServers || []);
+        const instance = await setupPeer(undefined, iceResponse.data.iceServers || []);
         const peerId = await waitForPeerOpen(instance);
         const admission = await axiosInstance.post(`/api/meetings/${requestedRoomId}/join`, {
           inviteToken: requestedInviteToken || undefined,

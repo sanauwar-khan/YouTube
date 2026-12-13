@@ -25,7 +25,6 @@ export function verifyMeetingPeerGrant(token) {
 }
 
 export function canUseMeetingPeerId({ roomId, hostUserId, userId, peerId, participants }) {
-  if (peerId === roomId && String(userId) !== String(hostUserId)) return false;
-  const owner = participants.find((participant) => participant.peerId === peerId);
-  return !owner || String(owner.userId) === String(userId);
+  if (!peerId || peerId === roomId) return false;
+  return !participants.some((participant) => participant.peerId === peerId);
 }
